@@ -1,0 +1,652 @@
+---
+title: "project"
+author: "Joe deBlois"
+date: "2026-03-13"
+output: html_document
+---
+
+```{r setup, include=FALSE}
+knitr::opts_chunk$set(echo = TRUE)
+```
+
+## INTRODUCTION
+
+Data Source: `https://www.kaggle.com/datasets/rtatman/chocolate-bar-ratings`
+
+Details: This dataset contains expert ratings from 2006-2016 of over 1,700 individual chocolate bars. Information considered for this project include the bar's company location, company (maker), rating, chocolate percentage, and bean origin location.
+
+Rating system: 
+
+* 5: Transcendent: transcending beyond ordinary limits.
+
+* 4: Premium: superior flavor development, character, and style.
+
+* 3: Satisfactory: well-made with special qualities. 
+
+* 2: Disappointing: passable but contains at least one significant flaw. 
+
+* 1: Unpleasant: mostly unpalatable.
+
+
+Goal: explore the dataset to find the reliably best chocolate brand.
+
+```{r, include = FALSE}
+#######################
+##     LIBRARIES     ##
+#######################
+
+d <- read.csv("chocolate_sales.csv", header = TRUE)
+
+library(ggplot2)
+library(tidyr)
+library(dplyr)
+library(patchwork)
+
+library(maps)
+library(rworldmap)
+#https://rpubs.com/emmavalme/rworldmap_vignette
+data(countriesLow) #for investigating countries not lining up with map data
+
+```
+
+
+```{r, include = FALSE}
+###########################
+##     CLEANING DATA     ##
+###########################
+
+#Standardize names of countries in Broad.Bean.Origin and Company.Location
+d <- d |> 
+  rename("Company" = "Company..Maker.if.known.") |> 
+  mutate(
+    across(where(is.character), 
+    ~na_if(gsub("\u00A0", "", .x), ""))) |>
+  mutate(original_idx = row_number()) |>  
+  mutate(Broad.Bean.Origin = recode( Broad.Bean.Origin,
+    "Carribean(DR/Jam/Tri)" = 
+      "Dominican Republic,Jamaica,Trinidad and Tobago")) |> 
+  separate_rows(Broad.Bean.Origin, sep = "\\s*(,|&|/ )\\s*") |>
+  mutate(Broad.Bean.Origin = recode(Broad.Bean.Origin, 
+                  "D.R" = "Dominican Republic", 
+                  "Cost Rica" = "Costa Rica", 
+                  "Brasil" = "Brazil", 
+                  "DR" = "Dominican Republic", 
+                  "D.R." = "Dominican Republic", 
+                  "Dom. Rep" = "Dominican Republic", 
+                  "Dom. Rep." = "Dominican Republic", 
+                  "Domin. Rep" = "Dominican Republic", 
+                  "Dominican Rep" = "Dominican Republic", 
+                  "Dominican Rep." = "Dominican Republic",
+                  "Domincan Republic" = "Dominican Republic", 
+                  "Ecu." = "Ecuador", 
+                  "Ecuad." = "Ecuador", 
+                  "Gre." = "Grenada", 
+                  "Guat." = "Guatemala",
+                  "Guat" = "Guatemala", 
+                  "Mad" = "Madagascar", 
+                  "Mad." = "Madagascar", 
+                  "Mex" = "Mexico", 
+                  "Nic." = "Nicaragua", 
+                  "PNG" = "Papua New Guinea", 
+                  "Peru(SMartin" = "Peru",
+                  "Trinidad-Tobago" = "Trinidad and Tobago",
+                  "Trinidad" = "Trinidad and Tobago", 
+                  "Tobago" = "Trinidad and Tobago", 
+                  "Ven" = "Venezuela", 
+                  "Ven." = "Venezuela", 
+                  "Venez" = "Venezuela",
+                  "Bali" = "Indonesia", 
+                  "Java" = "Indonesia", 
+                  "Pangoa" = "Peru", 
+                  "Principe" = "Sao Tome and Principe", 
+                  "Sao Tome" = "Sao Tome and Principe", 
+                  "Congo" = "Democratic Republic of the Congo", 
+                  "St. Lucia" = "Saint Lucia", 
+                  "Burma" = "Myanmar", 
+                  "Hawaii" = "United States of America",
+                  "Haw." = "United States of America",
+                  "Martinique" = "France", 
+                  "C. Am." = ""))  |>
+  mutate(Company.Location = recode(Company.Location, 
+                  "Amsterdam" = "Netherlands", 
+                  "Domincan Republic" = "Dominican Republic", 
+                  "Eucador" = "Ecuador", 
+                  "Martinique" = "France", 
+                  "Niacragua" = "Nicaragua", 
+                  "Sao Tome" = "Sao Tome and Principe", 
+                  "Scotland" = "United Kingdom", 
+                  "U.K." = "United Kingdom", 
+                  "Wales" = "United Kingdom"))
+
+#Turn cocoa percentages to numeric & group into types                 
+d$Cocoa.Percent <- as.numeric(gsub("%", "", as.character(d$Cocoa.Percent)))
+
+d <- d |> 
+  mutate(Choc.Type = cut(
+    d$Cocoa.Percent,
+    breaks = c(0, 50, 70, 85, 99, 100),
+    labels = c("milk", "semisweet", "dark", "extra_dark", "unsweetened")))
+
+#limit groups since semisweet & dark dominate
+d <- d |> mutate(
+  Broad.Choc.Type = ifelse(
+    Choc.Type %in% c("milk", "unsweetened", "extra_dark"), 
+    "other", 
+    ifelse(
+      Choc.Type == "semisweet", 
+      "semisweet", 
+      "dark")))
+
+#bin ratings into 1-2-3-4-5 (descriptors from documentation), rounding at 0.5
+d <- d |> mutate(
+    Broad.Rating = factor(round(Rating), levels = 1:5,
+      labels = c("Unpleasant",
+                 "Disappointing",
+                 "Satisfactory",
+                "Premium",
+                "Transcendent")))
+
+#theme used in many visualizations: 
+thm <-  theme_minimal() + 
+  theme(plot.title = element_text(face = "bold", hjust = 0.5), plot.subtitle = element_text(hjust = 0.5)) 
+```
+
+```{r, echo = FALSE, include = FALSE}
+############################
+##     MISSING VALUES     ##
+###########################
+
+#How many missing values in each row? 
+rows_of_interest <- c("Company", "Company.Location", "Broad.Bean.Origin", "Rating", "Cocoa.Percent", "Bean.Type")
+
+rbbo = list()
+rbt = list()
+
+for (r in rows_of_interest){
+  empty_rows <- d |> 
+    filter(is.na(.data[[r]]))
+  cat("Empty rows in col", r, ":",  nrow(empty_rows), "\n")
+
+  if (r == "Broad.Bean.Origin"){
+    rbbo <- empty_rows$original_idx
+  }
+  if (r == "Bean.Type"){
+    rbt <- empty_rows$original_idx
+  }
+
+}
+
+
+#Are any rows missing both Bean.Type and Bean.Origin values?
+rbbo_and_rbt <- c(intersect(rbbo, rbt))
+
+#let's check these out and see if there's a pattern -- doesn't seem to be.
+d_clean <- d|> 
+          filter(original_idx %in% rbbo_and_rbt)
+```
+
+## STEP 1: CLEAN DATA AND INVESTIGATE MISSING VALUES
+
+Rounded numerical ratings to categorical descriptors. 
+
+Converted cocoa percentages to chocolate types. 
+
+Cleaned typos and consolidated location information. 
+
+* 888 missing values for bean type
+* 74 missing values for broad bean origin. 
+* Of these two, there are 51 rows in common. These rows were examined, and no notable pattern was found. 
+
+Proportion of missing values per variable visualized in the plot below. 
+
+```{r, echo = FALSE}
+##############################
+##     MISSING VALUES PLOT  ##
+##############################
+
+#let's plot missing value %s per column
+
+missing_full <- d |>
+  select(all_of(rows_of_interest)) |>
+  mutate(across(everything(), is.na)) |>   # TRUE if missing
+  pivot_longer(cols = everything(),
+               names_to = "variable",
+               values_to = "missing") |>
+  mutate(status = ifelse(missing, "Missing", "Not Missing")) |>
+  count(variable, status) |> 
+  mutate (n = (n/nrow(d)))
+
+ggplot(missing_full, aes(x = variable, y = n, fill = status)) +
+  geom_col() +
+  scale_fill_manual(values = c("#91542d","#331709")) +
+  labs(title = " Proportion of Missing vs Non-Missing Values by Variable",
+       x = "Variable",
+       y = "%") +
+  coord_flip() + 
+  thm
+
+```
+
+Given that ~50% of rows are missing a Bean.Type value, I am going to discard that variable for the remainder of the analysis. 
+
+_Now our quest begins. What makes a reliably good chocolate bar?_
+
+
+## STEP 2: INVESTIGATE BEAN ORIGINS
+
+Below is a visualization showing the count of bean origins used in different chocolate bars across the world, by country. The counts are binned by 50's. It looks like quite a lot are produced in South America and various islands. 
+
+_Note: there was no way to suppress the following messages for either map plot_
+
+```{r, echo = FALSE, fig.width = 12, fig.height = 8, messages = FALSE, warnings = FALSE}
+
+#count bean origin countries, bin by 50's
+bs <- d |> 
+  count(Broad.Bean.Origin) |> 
+  rename(
+    "country" = "Broad.Bean.Origin", 
+    "value" = "n") |>
+  mutate(
+    bin = cut(value, breaks = seq(0, max(value) + 50,by = 50), 
+    labels = paste(
+      seq(1, max(value), by = 50), 
+      seq(50, max(value) + 9, by = 50), 
+      sep = "-"), 
+    include.lowest = TRUE))
+
+
+bs_map_data <- suppressMessages(suppressWarnings(
+  joinCountryData2Map(
+    bs, 
+    joinCode = "NAME", 
+    nameJoinColumn = "country")))
+
+
+#details for coloring map
+color_palette = c("#f0dc8d", "#bf964e", "#91542d", "#663426", "#331709")
+
+border_colors <- ifelse(
+  is.na(bs_map_data$bin),    # countries with no data
+  "#b8b8b8",
+  c("#f0dc8d", "#bf964e", "#91542d", "#663426", "#331709")[bs_map_data$bin] 
+)
+
+
+bs_map = suppressMessages(suppressWarnings( 
+  mapCountryData(
+    bs_map_data, 
+    nameColumnToPlot = "bin", 
+    mapTitle = "Bean Sources Across the World (2006-2016)",  
+    colourPalette = color_palette,
+    borderCol = border_colors, 
+    oceanCol = "#8f8f8f")))
+
+bs_map
+
+
+```
+
+Do bean origins that appear more frequently in the dataset produce higher-rated chocolate bars?
+
+The plots below shows us the answer--not with any real pattern.
+
+* The bars on the left plot show the proportion of all chocolate bars made with beans from the top four producing countries. The line describes the cumulative proportion of these countries' bean production. Venezuela, Ecuador, and the Dominican Republic together make up about 45% of the bean origins that are not missing. 
+
+* The right plot shows the proportion of the top four producing countries, all other countries, and missing values per rating tier. 
+
+
+Venezuela produces the most beans. These are transformed into Transcendent bars, but also Premium, Satisfactory, and Disappointing ones, too. This makes sense given it produces the most beans--the most, but not necessarily all the best-used.
+
+```{r, fig.width = 12, fig.height = 5, echo = FALSE, warnings = FALSE, messages = FALSE}
+
+#counts for each origin country 
+bean_origin_counts <- d |>
+  filter(!is.na(Broad.Bean.Origin)) |>
+  count(Broad.Bean.Origin, name = "value") |> 
+  arrange(desc(value)) |>
+  mutate(prp = value / sum(value),
+         cum_prp = cumsum(prp)) 
+
+top5bean_origin_counts <- head(bean_origin_counts, 4)
+
+origin_p1 <- ggplot(top5bean_origin_counts, 
+                    aes(x = reorder(Broad.Bean.Origin, -value))) +
+  geom_col(aes(y = prp), fill = "#1f993f") +            # bars
+  geom_line(aes(y = cum_prp, group = 1), color = "#bf964e", linewidth = 1) +  
+  geom_point(aes(y = cum_prp), color = "#bf964e", size = 2) +            
+  scale_y_continuous(
+    name = "Proportion", 
+    labels = scales::percent_format(accuracy = 1),
+    sec.axis = sec_axis(~ ., name = "Cumulative Proportion")
+  ) +
+  thm +
+  theme(axis.text.x = element_text(angle = 45, hjust = 1)) +  
+  labs(title = "Pareto of Top 5 Bean Origins",
+       x = "Bean Origin")
+
+
+#now that we know the top by count, let's investigate further
+
+top5bean_originsVothers  <- d |> mutate(
+  Top.Bean.Origins = ifelse(
+    Broad.Bean.Origin == "Venezuela", "Venezuela", 
+    ifelse(Broad.Bean.Origin == "Peru", "Peru",  
+    ifelse(Broad.Bean.Origin == "Ecuador", "Ecuador", 
+    ifelse(Broad.Bean.Origin == "Dominican Republic", "Dominican Republic", 
+           "Other")))))
+
+top5bean_originsVothers$Top.Bean.Origins <- factor(
+  top5bean_originsVothers$Top.Bean.Origins, 
+  levels = c("Other", "Peru", "Dominican Republic", "Ecuador", "Venezuela"))
+
+
+
+origin_p2 <- ggplot(top5bean_originsVothers, aes(x = factor(Broad.Rating), fill = Top.Bean.Origins)) +
+  geom_bar(position = "fill") +
+  scale_fill_manual(values = c("#f0dc8d", "#bf964e", "#91542d", "#663426", "#331709")) +
+  coord_flip() +
+  labs(title = " Proportion Ratings Per Top 5 Bean Origins",
+       x = "Rating",
+       y = "Proportion", 
+       fill = "Location") + 
+  guides(fill = guide_legend(reverse = TRUE)) +
+  thm
+
+origin_p1 |  origin_p2
+
+```
+
+## STEP 3: INVESTIGATE COMPANY LOCATIONS
+
+Below is a visualization showing the count of chocolate company locations across the world, by country. The counts are binned by 50's. 
+
+Here we see it doesn't neccessarily seem to be the countries that grow the beans which use them for chocolate. The United States (Alaska & Hawaii included by association) seem to house a staggering amount of chocolate makers. Let's investigate that more. 
+ 
+```{r, echo = FALSE, fig.width = 12, fig.height = 8}
+
+#count company location countries, bin by 25's 
+cl <- d |> 
+  distinct(Company, .keep_all = TRUE) |>
+  count(Company.Location) |> 
+  rename(
+    "country" = "Company.Location", 
+    "value" = "n") |>
+  mutate(
+    bin = cut(value, breaks = seq(0, max(value) + 50,by = 50), 
+    labels = paste(
+      seq(1, max(value), by = 50), 
+      seq(50, max(value) + 9, by = 50), 
+      sep = "-"), 
+    include.lowest = TRUE))
+
+#create map data 
+cl_map_data <- suppressMessages(suppressWarnings(
+        joinCountryData2Map(
+                cl, 
+                joinCode = "NAME", 
+                nameJoinColumn = "country")))
+
+#details for coloring map
+color_palette = c("#f0dc8d", "#bf964e", "#91542d", "#663426", "#331709")
+
+border_colors <- ifelse(
+  is.na(cl_map_data$bin),    # countries with no data
+  "#b8b8b8",
+  c("#f0dc8d", "#bf964e", "#91542d", "#663426", "#331709")[cl_map_data$bin] 
+)
+
+#create map
+
+cl_map = suppressMessages(suppressWarnings(
+  mapCountryData(
+    cl_map_data, 
+    nameColumnToPlot = "bin", 
+    mapTitle = "Chocolate Company Locations Across the World (2006-2016)",  
+    colourPalette = color_palette,
+    borderCol = border_colors, 
+    oceanCol = "#8f8f8f")))
+
+cl_map
+
+
+```
+This visualization clearly shows that the United States of America houses almost half of the chocolate-making companies in this dataset. Wow!
+
+Now, I'm curious if this large sample size leads to excellence in making chocolate (i.e. higher ratings), or if other countries prioritize quality over quantity. 
+
+```{r, echo = FALSE}
+
+#companies may produce >1 bar, but I only want each company counted once:
+comp_loc_counts <- d |>
+                   distinct(Company, .keep_all = TRUE) |>
+                   count(Company.Location, name = "value") |>
+                   arrange(desc(value)) 
+
+#noticed USA dominated. Will visualize USA vs other countries to illustrate
+#gathering & preparing data...
+usa_comps <- comp_loc_counts |> 
+             filter(Company.Location == "U.S.A.")
+
+other_comps <- setdiff(comp_loc_counts, usa_comps) |> 
+               summarize(sum(value)) 
+
+other_comps$value <- NULL
+
+other_comps <- other_comps |> 
+               rename(value = `sum(value)`) |> 
+              mutate(Company.Location = "Other")
+
+usa_vs_others <- bind_rows(usa_comps, other_comps)
+
+#visualization of USA vs. other countries' chocolate company count
+usa_chocolate_comps <- ggplot(usa_vs_others) + 
+          geom_col(aes(
+               x = 1, 
+               y = value, 
+               fill = Company.Location), 
+              position = "fill") + 
+          scale_fill_manual(values = c("#91542d","#331709")) +
+          coord_polar(theta = "y") + 
+          theme(axis.title = element_blank(),
+            axis.text = element_blank(),
+            axis.ticks = element_blank(),
+            panel.grid.major = element_blank(),
+            panel.grid.minor = element_blank(),
+            panel.border = element_blank(), 
+            panel.background = element_blank()) + 
+        labs(title = "Number of Chocolate Companies in USA or Other Countries", 
+             fill = "Country") +
+        theme(plot.title = element_text(face = "bold", hjust = 0.5)) 
+
+usa_chocolate_comps
+
+
+```
+
+The following visualization illustrates the ratings of a select 4 chocolate company locations compared to all others. 
+
+These countries were selected among various criteria. 
+
+* U.S.A. because it produces almost half of all total companies in this dataset. 
+
+* Italy because it alone produces the highest-rated chocolate bars -- do companies from Italy perform well overall?
+
+* Belgium and Sao Tome & Principe because they produce the worst-rated chocolate bars, as a sort of baseline. 
+
+
+```{r, echo = FALSE}
+usaVothers_ratings <- d |> mutate(
+  C.L.USA = ifelse(
+    Company.Location == "U.S.A.", "U.S.A.", 
+    ifelse(Company.Location == "Italy", "Italy", 
+    ifelse(Company.Location == "Belgium", "Belgium", 
+    ifelse(Company.Location == "Sao Tome and Principe", "Sao Tome and Principe", 
+           "Other")))))
+
+
+usaVothers_ratings$C.L.USA <- factor(
+  usaVothers_ratings$C.L.USA, 
+  levels = c("Sao Tome and Principe", 
+             "Belgium", 
+             "Italy", 
+             "Other", 
+             "U.S.A.")) 
+
+
+
+ggplot(usaVothers_ratings, aes(x = factor(Broad.Rating), fill = C.L.USA)) +
+  geom_bar(position = "fill") +
+  scale_fill_manual(values = c("#f0dc8d", "#bf964e", "#91542d", "#663426", "#331709")) +
+  coord_flip() +
+  labs(title = " Proportion of Select Company Locations Per Rating",
+       x = "Rating",
+       y = "Proportion", 
+       fill = "Location") + 
+  guides(fill = guide_legend(reverse = TRUE)) +
+  thm
+
+  
+
+```
+
+## STEP 4: DISTRIBUTION OF CHOCOLATE RATINGS
+
+Before we can go further, we need to investigate the sample size for each chocolate rating. For example, we can't assume Italy produces the best chocolate overall if there were only a few Transcendent bars in the whole dataset.
+
+The plot below makes it clear that most chocolate bars are Satisfactory, followed by Premium. The least amount of bars are Transcendent -- only 2! We probably can't conclude that Italy produces the best chocolate overall. But, both Transcendent bars were made by the Amedei company, in Italy. 
+
+
+```{r, echo = FALSE}
+
+#visualize distribution of chocolate ratings
+ggplot(d, aes(x = factor(Broad.Rating))) +
+  geom_bar(aes( group = 1), fill = "#91542d") +
+  labs(title = "Distribution of Chocolate Ratings", 
+       y = "Count", 
+       x = "Rating") + 
+  thm
+
+
+```
+
+## STEP 5: DISTRIBUTION OF CHOCOLATE TYPES
+
+I also want to know what types of chocolates are reliably the most well-made. 
+
+To get a sense of the landscape, a visual distribution of chocolate types in this dataset is below. Semisweet and dark chocolate dominate. 
+
+```{r, echo = FALSE}
+d$Choc.Type <- factor(d$Choc.Type, 
+                      levels = c("semisweet", "dark", "extra_dark", "unsweetened", "milk"))
+                      
+
+ggplot(d, aes(x = Choc.Type, fill = Choc.Type)) + 
+  geom_bar(stat = "count") +
+  scale_fill_manual(values = c("#bf964e",  "#91542d",  "#663426", "#331709", "#f0dc8d")) + 
+  labs(title = "Distribution of Chocolate Types", 
+       x = "Chocolate Type") + 
+  thm
+
+```
+
+Just because semisweet and dark are the most prevalent does not neccessarily mean that they are the best-rated. 
+
+The plot below shows that while semisweet and dark chocolate dominate in terms of count, semisweet also tends to produce the best-rated chocolates in higher quantities. 
+
+Even though it isn't perfect, the pattern suggests that semisweet chocolate is reliably the best. Not only does it make up the 2 best-rated chocolate bars, but the majority of Premium and Satisfactory ones, too.
+
+
+```{r, echo = FALSE}
+
+d$Choc.Type <- factor(d$Choc.Type, 
+                      levels = c("milk", 
+                                 "unsweetened", 
+                                 "extra_dark", 
+                                 "dark", 
+                                 "semisweet"))
+
+ggplot(d, aes(x = factor(Broad.Rating), fill = Broad.Choc.Type)) +
+  geom_bar(position = "fill") +
+  scale_fill_manual(values = c("#91542d", "#1f993f", "#bf964e")) +
+  coord_flip() +
+  labs(title = "Chocolate Ratings by Type", 
+       y = "Proportion", 
+       x = "Rating") +
+  thm 
+  
+```
+
+## STEP 6: MOST RELIABLE CHOCOLATE COMPANY
+
+
+`r length(unique(d$Company))` chocolate-making companies appear in this dataset. Instead of considering each one, I decided to showcase the most promising one. 
+
+We know that Belgium and Sao Tome & Principe produce chocolate to stay away from. The U.S.A. houses the most chocolate companies, but not necessarily the best. Although Italy does not house only the best chocolate makers, it does house the company that produces the best chocolate. That company is Amedei. Does this company also produce sub-par chocolate, or is it overall good?
+
+Below illustrates the distribution of all Amedei chocolate ratings. Only Satisfactory and above!
+
+
+```{r, echo = FALSE}
+
+amedei <- d |> filter(Company == "Amedei")
+
+ggplot(amedei, aes(x = Company)) + 
+  geom_bar(fill = "#91542d") + 
+  facet_wrap(~Broad.Rating) + 
+  scale_y_continuous(labels = paste(c(0:9)), "# of bars", breaks = c(0:9)) + 
+  thm +
+  labs(title = "Distribution of Amedei Chocolate Ratings") +
+  theme(axis.title.x.bottom = element_blank(), 
+        axis.text.x.bottom = element_blank(), 
+        axis.ticks.x = element_blank()) 
+
+```
+
+
+Below, we can see a final comparison of Amedei against all other company locations (and, by extension, all other companies). This highlights where Amedei fits within the distributions of chocolate ratings and types.
+
+Amedei only produces dark and semisweet chocolate. All of its dark chocolate is rated Premium, and it accounts for roughly 25% of Italy's premium dark chocolate bars. For semisweet chocolate, Amedei makes about 10% of Italy's Satisfactory bars, approximately 30% of premium bars, and produces the only Transcendent bars in this dataset.
+
+In short, if you are looking for a reliably high-quality chocolate bar based on this dataset, Amedei's semisweet or dark chocolate is a solid choice.
+
+```{r, echo = FALSE, fig.width = 10} 
+
+#separate Amedei from other companies 
+mosaic_p1 <- d |> 
+  mutate(amedeiVothers = ifelse(Company == "Amedei", "Amedei", 
+                         ifelse(Company.Location == "Italy", "Italy", "Other"))) |>
+  mutate(amedeiVothers = factor(amedeiVothers, levels = c("Italy", "Amedei", "Other")))
+
+#x-axis labels: only Italy shows
+x_labels <- setNames(
+  ifelse(unique(mosaic_p1$Company.Location) == "Italy", "Italy", ""),
+  unique(mosaic_p1$Company.Location)
+)
+
+#visualize
+ggplot(mosaic_p1, aes(x = Company.Location, fill = amedeiVothers)) + 
+  geom_bar(position = "fill") + 
+  facet_grid(Broad.Choc.Type ~ Broad.Rating) + 
+  labs(y = "Proportion") +
+  scale_fill_manual(values = c(
+    "Amedei" = "#ba0000",
+    "Italy" = "#c2a980",
+    "Other" = "#dbcfba"
+  )) +
+  scale_x_discrete(labels = x_labels) +
+  scale_y_continuous(labels = function(x) ifelse(x == 0, 0, x)) +
+  theme(axis.text.x.bottom = element_blank(),
+        axis.text.y = element_text(size = 8),
+        panel.background = element_rect(fill = "#e6dccc", color = NA),
+        axis.ticks.x = element_blank(),   
+        panel.grid = element_blank(),
+        strip.background = element_rect(fill = "#c2a980", color = NA),
+strip.text = element_text(color = "#91542d"),
+        panel.grid.major.y = element_line(color = "white")) +
+  labs(title = "Comparative Performance of Amedei Chocolate", 
+       subtitle = "Measured Against Global Chocolate Brands by Company Location, Chocolate Type, and Rating", 
+       x = "Company Locations (Country)", fill = "Company/Location") 
+
+
+
+```
